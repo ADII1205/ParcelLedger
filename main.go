@@ -1,0 +1,207 @@
+// ParcelLedger reconciles courier COD remittances using integer paise.
+package main
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type Shipment struct {
+	ID    string
+	Paise int64
+}
+type Discrepancy struct {
+	ID       string `json:"id"`
+	Expected int64  `json:"expected_paise"`
+	Received int64  `json:"received_paise"`
+	Status   string `json:"status"`
+}
+type Summary struct {
+	Expected   int64         `json:"expected_paise"`
+	Received   int64         `json:"received_paise"`
+	Difference int64         `json:"difference_paise"`
+	Matched    int           `json:"matched"`
+	Exceptions []Discrepancy `json:"exceptions"`
+}
+
+var idPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")
+
+const maxRows = 100000
+
+func amount(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	parts := strings.Split(s, ".")
+	if len(parts) > 2 || len(parts[0]) == 0 || len(parts[0]) > 9 {
+		return 0, errors.New("amount outside allowed INR format")
+	}
+	for _, part := range parts {
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return 0, errors.New("amount must be nonnegative INR without currency, commas or exponents")
+			}
+		}
+	}
+	rupees, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	var paise int64
+	if len(parts) == 2 {
+		frac := parts[1]
+		if len(frac) == 1 {
+			frac += "0"
+		}
+		if len(frac) != 2 {
+			return 0, errors.New("use at most two decimal places")
+		}
+		paise, err = strconv.ParseInt(frac, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return rupees*100 + paise, nil
+}
+
+func readRows(r io.Reader, amountHeader string) (map[string]Shipment, error) {
+	reader := csv.NewReader(r)
+	reader.FieldsPerRecord = 2
+	header, err := reader.Read()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimPrefix(header[0], "\ufeff") != "shipment_id" || header[1] != amountHeader {
+		return nil, fmt.Errorf("expected header shipment_id,%s", amountHeader)
+	}
+	data := make(map[string]Shipment)
+	for i := 2; ; i++ {
+		row, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", i, err)
+		}
+		if len(data) >= maxRows {
+			return nil, errors.New("too many CSV rows")
+		}
+		id := strings.TrimSpace(row[0])
+		if !idPattern.MatchString(id) {
+			return nil, fmt.Errorf("row %d: invalid shipment ID", i)
+		}
+		if _, exists := data[id]; exists {
+			return nil, fmt.Errorf("row %d: duplicate shipment ID", i)
+		}
+		n, err := amount(row[1])
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", i, err)
+		}
+		data[id] = Shipment{id, n}
+	}
+	return data, nil
+}
+
+func check(expected, received map[string]Shipment) Summary {
+	result := Summary{Exceptions: []Discrepancy{}}
+	keys := make(map[string]bool)
+	for k, s := range expected {
+		keys[k] = true
+		result.Expected += s.Paise
+	}
+	for k, s := range received {
+		keys[k] = true
+		result.Received += s.Paise
+	}
+	result.Difference = result.Expected - result.Received
+	ordered := make([]string, 0, len(keys))
+	for k := range keys {
+		ordered = append(ordered, k)
+	}
+	sort.Strings(ordered)
+	for _, id := range ordered {
+		e, haveExpected := expected[id]
+		r, haveReceived := received[id]
+		status := ""
+		switch {
+		case !haveExpected:
+			status = "unexpected"
+		case !haveReceived:
+			status = "missing"
+		case e.Paise > r.Paise:
+			status = "short"
+		case e.Paise < r.Paise:
+			status = "over"
+		default:
+			result.Matched++
+		}
+		if status != "" {
+			result.Exceptions = append(result.Exceptions, Discrepancy{id, e.Paise, r.Paise, status})
+		}
+	}
+	return result
+}
+
+func input(path, header string) (map[string]Shipment, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 16<<20 {
+		return nil, errors.New("input must be a regular CSV file no larger than 16 MiB")
+	}
+	return readRows(io.LimitReader(f, 16<<20), header)
+}
+
+func run(argv []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("parcelledger", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	exp := fs.String("expected", "", "expected CSV")
+	rec := fs.String("received", "", "received CSV")
+	strict := fs.Bool("strict", false, "return exit code 1 when discrepancies exist")
+	if err := fs.Parse(argv); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *exp == "" || *rec == "" || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: parcelledger -expected expected.csv -received received.csv [-strict]")
+		return 2
+	}
+	a, err := input(*exp, "expected_inr")
+	if err != nil {
+		fmt.Fprintln(stderr, "Expected CSV:", err)
+		return 2
+	}
+	b, err := input(*rec, "received_inr")
+	if err != nil {
+		fmt.Fprintln(stderr, "Received CSV:", err)
+		return 2
+	}
+	result := check(a, b)
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(result); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if *strict && len(result.Exceptions) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
