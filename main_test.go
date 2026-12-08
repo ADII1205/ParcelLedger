@@ -49,3 +49,15 @@ func TestDuplicateAndStrict(t *testing.T) {
 		t.Fatalf("status=%d out=%s err=%s", status, out.String(), err.String())
 	}
 }
+
+func TestOffsettingExceptions(t *testing.T) {
+	expected := map[string]Shipment{"A": {ID: "A", Paise: 1000}, "B": {ID: "B", Paise: 1000}}
+	received := map[string]Shipment{"A": {ID: "A", Paise: 1200}, "B": {ID: "B", Paise: 800}}
+	s := check(expected, received)
+	if s.Difference != 0 || s.Matched != 0 || len(s.Exceptions) != 2 {
+		t.Fatalf("balanced totals hid exceptions: %+v", s)
+	}
+	if s.Exceptions[0].ID != "A" || s.Exceptions[0].Status != "over" || s.Exceptions[1].ID != "B" || s.Exceptions[1].Status != "short" {
+		t.Fatalf("unexpected exception order or status: %+v", s.Exceptions)
+	}
+}
