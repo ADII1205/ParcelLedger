@@ -90,3 +90,15 @@ func TestCSVReport(t *testing.T) {
 		t.Fatalf("expected header only, got %s, %v", out.String(), err)
 	}
 }
+
+func TestPhysicalSourceRows(t *testing.T) {
+	prefix := "shipment_id,expected_inr\n\nX,1\n\n"
+	_, err := readRows(strings.NewReader(prefix+"X,2"), "expected_inr")
+	if err == nil || !strings.Contains(err.Error(), "row 5: duplicate shipment ID (first seen on row 3)") {
+		t.Fatalf("wrong duplicate locations: %v", err)
+	}
+	_, err = readRows(strings.NewReader(prefix+"Y,invalid"), "expected_inr")
+	if err == nil || !strings.Contains(err.Error(), "row 5:") {
+		t.Fatalf("wrong amount location: %v", err)
+	}
+}
