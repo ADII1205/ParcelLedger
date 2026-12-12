@@ -71,3 +71,22 @@ func TestBOMBeforeHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVReport(t *testing.T) {
+	args := []string{"-expected", "examples/expected.csv", "-received", "examples/received.csv", "-strict", "-format"}
+	var out, stderr bytes.Buffer
+	status := run(append(args, "csv"), &out, &stderr)
+	want := "shipment_id,status,expected_paise,received_paise,difference_paise\n" +
+		"S-101,short,52050,50050,2000\nS-102,missing,24900,0,24900\n" +
+		"S-103,over,17500,18000,-500\nS-104,unexpected,0,9900,-9900\n"
+	if status != 1 || out.String() != want || stderr.Len() != 0 {
+		t.Fatalf("status=%d out=%s err=%s", status, out.String(), stderr.String())
+	}
+	out.Reset()
+	if run(append(args, "unknown"), &out, &stderr) != 2 || out.Len() != 0 {
+		t.Fatal("invalid report format accepted")
+	}
+	if err := writeExceptions(&out, Summary{}); err != nil || strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("expected header only, got %s, %v", out.String(), err)
+	}
+}
