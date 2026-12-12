@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -72,13 +73,18 @@ func amount(raw string) (int64, error) {
 }
 
 func readRows(r io.Reader, amountHeader string) (map[string]Shipment, error) {
-	reader := csv.NewReader(r)
+	// Strip a UTF-8 BOM before CSV parsing so a quoted first header is valid.
+	input := bufio.NewReader(r)
+	if prefix, _ := input.Peek(3); string(prefix) == "\ufeff" {
+		_, _ = input.Discard(3)
+	}
+	reader := csv.NewReader(input)
 	reader.FieldsPerRecord = 2
 	header, err := reader.Read()
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimPrefix(header[0], "\ufeff") != "shipment_id" || header[1] != amountHeader {
+	if header[0] != "shipment_id" || header[1] != amountHeader {
 		return nil, fmt.Errorf("expected header shipment_id,%s", amountHeader)
 	}
 	data := make(map[string]Shipment)

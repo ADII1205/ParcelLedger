@@ -61,3 +61,13 @@ func TestOffsettingExceptions(t *testing.T) {
 		t.Fatalf("unexpected exception order or status: %+v", s.Exceptions)
 	}
 }
+
+func TestBOMBeforeHeader(t *testing.T) {
+	for _, header := range []string{"shipment_id,expected_inr", `"shipment_id","expected_inr"`} {
+		input := "\ufeff" + header + "\r\nS-1,12.34\r\n"
+		rows, err := readRows(strings.NewReader(input), "expected_inr")
+		if err != nil || rows["S-1"].Paise != 1234 {
+			t.Fatalf("header %q: got %v, %v", header, rows, err)
+		}
+	}
+}
