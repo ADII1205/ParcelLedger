@@ -88,14 +88,16 @@ func readRows(r io.Reader, amountHeader string) (map[string]Shipment, error) {
 		return nil, fmt.Errorf("expected header shipment_id,%s", amountHeader)
 	}
 	data := make(map[string]Shipment)
-	for i := 2; ; i++ {
+	firstLine := make(map[string]int)
+	for {
 		row, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("row %d: %w", i, err)
+			return nil, err
 		}
+		i, _ := reader.FieldPos(0)
 		if len(data) >= maxRows {
 			return nil, errors.New("too many CSV rows")
 		}
@@ -103,13 +105,14 @@ func readRows(r io.Reader, amountHeader string) (map[string]Shipment, error) {
 		if !idPattern.MatchString(id) {
 			return nil, fmt.Errorf("row %d: invalid shipment ID", i)
 		}
-		if _, exists := data[id]; exists {
-			return nil, fmt.Errorf("row %d: duplicate shipment ID", i)
+		if first, exists := firstLine[id]; exists {
+			return nil, fmt.Errorf("row %d: duplicate shipment ID (first seen on row %d)", i, first)
 		}
 		n, err := amount(row[1])
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)
 		}
+		firstLine[id] = i
 		data[id] = Shipment{id, n}
 	}
 	return data, nil
