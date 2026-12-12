@@ -171,11 +171,27 @@ func input(path, header string) (map[string]Shipment, error) {
 	return readRows(io.LimitReader(f, 16<<20), header)
 }
 
+func writeExceptions(out io.Writer, result Summary) error {
+	w := csv.NewWriter(out)
+	if err := w.Write([]string{"shipment_id", "status", "expected_paise", "received_paise", "difference_paise"}); err != nil {
+		return err
+	}
+	for _, x := range result.Exceptions {
+		row := []string{x.ID, x.Status, strconv.FormatInt(x.Expected, 10), strconv.FormatInt(x.Received, 10), strconv.FormatInt(x.Expected-x.Received, 10)}
+		if err := w.Write(row); err != nil {
+			return err
+		}
+	}
+	w.Flush()
+	return w.Error()
+}
+
 func run(argv []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("parcelledger", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	exp := fs.String("expected", "", "expected CSV")
 	rec := fs.String("received", "", "received CSV")
+	format := fs.String("format", "json", "report format (json or csv)")
 	strict := fs.Bool("strict", false, "return exit code 1 when discrepancies exist")
 	if err := fs.Parse(argv); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -183,8 +199,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if *exp == "" || *rec == "" || fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: parcelledger -expected expected.csv -received received.csv [-strict]")
+	if (*format != "json" && *format != "csv") || *exp == "" || *rec == "" || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: parcelledger -expected expected.csv -received received.csv [-strict] [-format json|csv]")
 		return 2
 	}
 	a, err := input(*exp, "expected_inr")
@@ -198,9 +214,14 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	result := check(a, b)
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(result); err != nil {
+	if *format == "csv" {
+		err = writeExceptions(stdout, result)
+	} else {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		err = enc.Encode(result)
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
